@@ -1,5 +1,6 @@
 import pool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
+import { successResponse } from '../utils/response.js';
 
 function getUserId(req) {
   return req.user?.id ?? req.user?.userId;
@@ -33,6 +34,28 @@ function parseLocationFields({ address, city, state, location, district }) {
     address: resolvedAddress,
     city: resolvedCity,
     state: resolvedState,
+  };
+}
+
+function buildPropertySummary(propertyRow, units = []) {
+  const totalUnitsCount = units.length > 0 ? units.length : Number(propertyRow.total_units ?? 0);
+  const occupiedUnits = units.filter((u) => u.occupancy_status === 'occupied').length;
+  const vacantUnits =
+    units.length > 0
+      ? units.filter((u) => u.occupancy_status === 'vacant').length
+      : Math.max(totalUnitsCount - occupiedUnits, 0);
+
+  const annualRentRoll =
+    units.length > 0
+      ? units.reduce((sum, u) => sum + Number(u.rent_amount ?? 0), 0)
+      : totalUnitsCount * Number(propertyRow.rent_per_unit ?? 0);
+
+  return {
+    ...propertyRow,
+    unit_count: totalUnitsCount,
+    occupied_units: occupiedUnits,
+    vacant_units: vacantUnits,
+    annual_rent_roll: Number(annualRentRoll.toFixed(2)),
   };
 }
 
@@ -106,7 +129,7 @@ export async function createProperty(req, res, next) {
 
     if (resolvedCaretakerId !== null) {
       const [caretakerRows] = await connection.execute(
-        "SELECT id FROM users WHERE id = ? AND role = 'caretaker'",
+        "SELECT id FROM users WHERE id = ? AND role = 'caretaker' LIMIT 1",
         [resolvedCaretakerId]
       );
       if (caretakerRows.length === 0) {
@@ -116,9 +139,10 @@ export async function createProperty(req, res, next) {
 
     const [result] = await connection.execute(
       `INSERT INTO properties
-        (owner_id, name, property_type, total_units, rent_per_unit, description, address, city, state, country)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (owner_id, landlord_id, name, property_type, total_units, rent_per_unit, description, address, city, state, country)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
+        userId,
         userId,
         resolvedName,
         resolvedPropertyType,
@@ -148,17 +172,19 @@ export async function createProperty(req, res, next) {
 
     await connection.commit();
 
-    const [rows] = await pool.execute('SELECT * FROM properties WHERE id = ?', [
+    const [rows] = await pool.execute('SELECT * FROM properties WHERE id = ? LIMIT 1', [
       propertyId,
     ]);
 
-    res.status(201).json({
-      status: 'success',
-      data: { property: rows[0] },
-    });
+    return successResponse(
+      res,
+      'Property created successfully',
+      { property: buildPropertySummary(rows[0], []) },
+      201
+    );
   } catch (error) {
     await connection.rollback();
-    next(error);
+    return next(error);
   } finally {
     connection.release();
   }
@@ -176,10 +202,11 @@ export async function getProperties(req, res, next) {
         `SELECT p.*,
                 COUNT(u.id) AS unit_count,
                 SUM(CASE WHEN u.occupancy_status = 'occupied' THEN 1 ELSE 0 END) AS occupied_units,
-                SUM(CASE WHEN u.occupancy_status = 'vacant' THEN 1 ELSE 0 END) AS vacant_units
+                SUM(CASE WHEN u.occupancy_status = 'vacant' THEN 1 ELSE 0 END) AS vacant_units,
+                COALESCE(SUM(u.rent_amount), 0) AS units_rent_sum
          FROM properties p
          LEFT JOIN units u ON u.property_id = p.id
-         WHERE p.owner_id = ?
+         WHERE p.landlord_id = ?
          GROUP BY p.id
          ORDER BY p.created_at DESC`,
         [userId]
@@ -192,7 +219,8 @@ export async function getProperties(req, res, next) {
                 pc.can_record_cash_payments,
                 COUNT(u.id) AS unit_count,
                 SUM(CASE WHEN u.occupancy_status = 'occupied' THEN 1 ELSE 0 END) AS occupied_units,
-                SUM(CASE WHEN u.occupancy_status = 'vacant' THEN 1 ELSE 0 END) AS vacant_units
+                SUM(CASE WHEN u.occupancy_status = 'vacant' THEN 1 ELSE 0 END) AS vacant_units,
+                COALESCE(SUM(u.rent_amount), 0) AS units_rent_sum
          FROM properties p
          INNER JOIN property_caretakers pc ON pc.property_id = p.id
          LEFT JOIN units u ON u.property_id = p.id
@@ -213,27 +241,59 @@ export async function getProperties(req, res, next) {
          ORDER BY p.created_at DESC`,
         [userId]
       );
+    } else if (role === 'admin') {
+      [rows] = await pool.execute(
+        `SELECT p.*,
+                COUNT(u.id) AS unit_count,
+                SUM(CASE WHEN u.occupancy_status = 'occupied' THEN 1 ELSE 0 END) AS occupied_units,
+                SUM(CASE WHEN u.occupancy_status = 'vacant' THEN 1 ELSE 0 END) AS vacant_units,
+                COALESCE(SUM(u.rent_amount), 0) AS units_rent_sum
+         FROM properties p
+         LEFT JOIN units u ON u.property_id = p.id
+         GROUP BY p.id
+         ORDER BY p.created_at DESC`
+      );
     } else {
       throw new AppError('Unsupported user role', 403);
     }
 
-    res.status(200).json({
-      status: 'success',
-      results: rows.length,
-      data: { properties: rows },
+    const properties = rows.map((row) => {
+      const unitCount = Number(row.unit_count ?? row.total_units ?? 0);
+      const occupiedUnits = Number(row.occupied_units ?? 0);
+      const vacantUnits = Number(row.vacant_units ?? 0);
+      const unitsRentSum = Number(row.units_rent_sum ?? 0);
+      const annualRentRoll =
+        unitCount > 0 ? unitsRentSum : Number(row.total_units ?? 0) * Number(row.rent_per_unit ?? 0);
+
+      return {
+        ...row,
+        unit_count: unitCount,
+        occupied_units: occupiedUnits,
+        vacant_units: vacantUnits,
+        annual_rent_roll: Number(annualRentRoll.toFixed(2)),
+      };
     });
+
+    return successResponse(
+      res,
+      'Properties retrieved successfully',
+      { properties },
+      200,
+      { count: properties.length }
+    );
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
 export async function getPropertyById(req, res, next) {
   try {
-    const { propertyId } = req.params;
+    const propertyId = Number(req.params.propertyId);
 
-    const [properties] = await pool.execute('SELECT * FROM properties WHERE id = ?', [
-      propertyId,
-    ]);
+    const [properties] = await pool.execute(
+      'SELECT * FROM properties WHERE id = ? LIMIT 1',
+      [propertyId]
+    );
 
     if (properties.length === 0) {
       throw new AppError('Property not found', 404);
@@ -244,25 +304,24 @@ export async function getPropertyById(req, res, next) {
       [propertyId]
     );
 
-    res.status(200).json({
-      status: 'success',
-      data: {
-        property: properties[0],
-        units,
-      },
+    const property = buildPropertySummary(properties[0], units);
+
+    return successResponse(res, 'Property retrieved successfully', {
+      property,
+      units,
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
 export async function updateProperty(req, res, next) {
   try {
     const userId = getUserId(req);
-    const { propertyId } = req.params;
+    const propertyId = Number(req.params.propertyId);
 
     const [existing] = await pool.execute(
-      'SELECT * FROM properties WHERE id = ?',
+      'SELECT * FROM properties WHERE id = ? LIMIT 1',
       [propertyId]
     );
 
@@ -270,8 +329,8 @@ export async function updateProperty(req, res, next) {
       throw new AppError('Property not found', 404);
     }
 
-    if (Number(existing[0].owner_id) !== Number(userId)) {
-      throw new AppError('Only the property owner can update this property', 403);
+    if (Number(existing[0].landlord_id) !== Number(userId)) {
+      throw new AppError('Only the property landlord can update this property', 403);
     }
 
     const {
@@ -289,7 +348,7 @@ export async function updateProperty(req, res, next) {
       country,
     } = req.body;
 
-    const nextName = name !== undefined ? name.trim() : existing[0].name;
+    const nextName = name !== undefined ? String(name).trim() : existing[0].name;
     const nextPropertyType =
       property_type !== undefined
         ? property_type
@@ -311,11 +370,11 @@ export async function updateProperty(req, res, next) {
     const nextDescription =
       description !== undefined ? description : existing[0].description;
     const nextAddress =
-      address !== undefined ? address.trim() : existing[0].address;
-    const nextCity = city !== undefined ? city.trim() : existing[0].city;
-    const nextState = state !== undefined ? state.trim() : existing[0].state;
+      address !== undefined ? String(address).trim() : existing[0].address;
+    const nextCity = city !== undefined ? String(city).trim() : existing[0].city;
+    const nextState = state !== undefined ? String(state).trim() : existing[0].state;
     const nextCountry =
-      country !== undefined ? country.trim() : existing[0].country;
+      country !== undefined ? String(country).trim() : existing[0].country;
 
     if (!nextName || !nextAddress || !nextCity || !nextState) {
       throw new AppError('name, address, city, and state cannot be empty', 400);
@@ -355,23 +414,26 @@ export async function updateProperty(req, res, next) {
       ]
     );
 
-    const [updated] = await pool.execute('SELECT * FROM properties WHERE id = ?', [
+    const [updated] = await pool.execute('SELECT * FROM properties WHERE id = ? LIMIT 1', [
       propertyId,
     ]);
+    const [units] = await pool.execute(
+      'SELECT * FROM units WHERE property_id = ? ORDER BY unit_number ASC',
+      [propertyId]
+    );
 
-    res.status(200).json({
-      status: 'success',
-      data: { property: updated[0] },
+    return successResponse(res, 'Property updated successfully', {
+      property: buildPropertySummary(updated[0], units),
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
 export async function createUnit(req, res, next) {
   try {
     const userId = getUserId(req);
-    const { propertyId } = req.params;
+    const propertyId = Number(req.params.propertyId);
     const {
       unit_number,
       unitNumber,
@@ -384,7 +446,7 @@ export async function createUnit(req, res, next) {
       status,
     } = req.body;
 
-    const [props] = await pool.execute('SELECT * FROM properties WHERE id = ?', [
+    const [props] = await pool.execute('SELECT * FROM properties WHERE id = ? LIMIT 1', [
       propertyId,
     ]);
 
@@ -392,8 +454,8 @@ export async function createUnit(req, res, next) {
       throw new AppError('Property not found', 404);
     }
 
-    if (Number(props[0].owner_id) !== Number(userId)) {
-      throw new AppError('Only the property owner can add units to this property', 403);
+    if (Number(props[0].landlord_id) !== Number(userId)) {
+      throw new AppError('Only the property landlord can add units to this property', 403);
     }
 
     const resolvedUnitNumber = (unit_number ?? unitNumber)?.trim();
@@ -402,7 +464,7 @@ export async function createUnit(req, res, next) {
     }
 
     const [duplicate] = await pool.execute(
-      'SELECT id FROM units WHERE property_id = ? AND unit_number = ?',
+      'SELECT id FROM units WHERE property_id = ? AND unit_number = ? LIMIT 1',
       [propertyId, resolvedUnitNumber]
     );
 
@@ -441,24 +503,21 @@ export async function createUnit(req, res, next) {
       ]
     );
 
-    const [created] = await pool.execute('SELECT * FROM units WHERE id = ?', [
+    const [created] = await pool.execute('SELECT * FROM units WHERE id = ? LIMIT 1', [
       result.insertId,
     ]);
 
-    res.status(201).json({
-      status: 'success',
-      data: { unit: created[0] },
-    });
+    return successResponse(res, 'Unit created successfully', { unit: created[0] }, 201);
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
 export async function getUnitsByProperty(req, res, next) {
   try {
-    const { propertyId } = req.params;
+    const propertyId = Number(req.params.propertyId);
 
-    const [props] = await pool.execute('SELECT id FROM properties WHERE id = ?', [
+    const [props] = await pool.execute('SELECT id FROM properties WHERE id = ? LIMIT 1', [
       propertyId,
     ]);
 
@@ -471,26 +530,39 @@ export async function getUnitsByProperty(req, res, next) {
       [propertyId]
     );
 
-    res.status(200).json({
-      status: 'success',
-      results: units.length,
-      data: { units },
-    });
+    return successResponse(
+      res,
+      'Units retrieved successfully',
+      { units },
+      200,
+      { count: units.length }
+    );
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
-export async function updateUnit(req, res, next) {
+export async function getUnitById(req, res, next) {
   try {
     const userId = getUserId(req);
-    const { unitId } = req.params;
+    const role = req.user?.role;
+    const unitId = Number(req.params.unitId);
+
+    if (!Number.isInteger(unitId) || unitId <= 0) {
+      throw new AppError('Invalid unitId', 400);
+    }
 
     const [rows] = await pool.execute(
-      `SELECT u.*, p.owner_id
+      `SELECT u.*,
+              p.landlord_id,
+              p.name AS property_name,
+              p.address AS property_address,
+              p.city AS property_city,
+              p.state AS property_state
        FROM units u
        INNER JOIN properties p ON p.id = u.property_id
-       WHERE u.id = ?`,
+       WHERE u.id = ?
+       LIMIT 1`,
       [unitId]
     );
 
@@ -500,8 +572,74 @@ export async function updateUnit(req, res, next) {
 
     const unit = rows[0];
 
-    if (Number(unit.owner_id) !== Number(userId)) {
-      throw new AppError('Only the property owner can update this unit', 403);
+    if (role !== 'admin' && Number(unit.landlord_id) !== Number(userId)) {
+      if (role === 'caretaker') {
+        const [assignments] = await pool.execute(
+          `SELECT id FROM property_caretakers
+           WHERE property_id = ? AND caretaker_id = ? AND status = 'active'
+           LIMIT 1`,
+          [unit.property_id, userId]
+        );
+        if (assignments.length === 0) {
+          throw new AppError('You do not have access to this unit', 403);
+        }
+      } else if (role === 'tenant') {
+        const [tenancies] = await pool.execute(
+          `SELECT id FROM tenancies
+           WHERE unit_id = ? AND tenant_id = ? AND status = 'active'
+           LIMIT 1`,
+          [unitId, userId]
+        );
+        if (tenancies.length === 0) {
+          throw new AppError('You do not have access to this unit', 403);
+        }
+      } else {
+        throw new AppError('You do not have access to this unit', 403);
+      }
+    }
+
+    const [activeTenancies] = await pool.execute(
+      `SELECT t.id, t.tenant_id, t.rent_amount, t.caution_deposit, t.payment_frequency,
+              t.start_date, t.end_date, t.status,
+              usr.first_name, usr.last_name, usr.email, usr.phone
+       FROM tenancies t
+       INNER JOIN users usr ON usr.id = t.tenant_id
+       WHERE t.unit_id = ? AND t.status = 'active'
+       ORDER BY t.id DESC`,
+      [unitId]
+    );
+
+    return successResponse(res, 'Unit retrieved successfully', {
+      unit,
+      activeTenancies,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+export async function updateUnit(req, res, next) {
+  try {
+    const userId = getUserId(req);
+    const unitId = Number(req.params.unitId);
+
+    const [rows] = await pool.execute(
+      `SELECT u.*, p.landlord_id
+       FROM units u
+       INNER JOIN properties p ON p.id = u.property_id
+       WHERE u.id = ?
+       LIMIT 1`,
+      [unitId]
+    );
+
+    if (rows.length === 0) {
+      throw new AppError('Unit not found', 404);
+    }
+
+    const unit = rows[0];
+
+    if (Number(unit.landlord_id) !== Number(userId)) {
+      throw new AppError('Only the property landlord can update this unit', 403);
     }
 
     const {
@@ -520,9 +658,9 @@ export async function updateUnit(req, res, next) {
 
     const nextUnitNumber =
       unit_number !== undefined
-        ? unit_number.trim()
+        ? String(unit_number).trim()
         : unitNumber !== undefined
-          ? unitNumber.trim()
+          ? String(unitNumber).trim()
           : unit.unit_number;
     const nextUnitType =
       unit_type !== undefined
@@ -551,7 +689,7 @@ export async function updateUnit(req, res, next) {
     }
 
     const [duplicate] = await pool.execute(
-      'SELECT id FROM units WHERE property_id = ? AND unit_number = ? AND id <> ?',
+      'SELECT id FROM units WHERE property_id = ? AND unit_number = ? AND id <> ? LIMIT 1',
       [unit.property_id, nextUnitNumber, unitId]
     );
 
@@ -596,13 +734,12 @@ export async function updateUnit(req, res, next) {
       ]
     );
 
-    const [updated] = await pool.execute('SELECT * FROM units WHERE id = ?', [unitId]);
+    const [updated] = await pool.execute('SELECT * FROM units WHERE id = ? LIMIT 1', [
+      unitId,
+    ]);
 
-    res.status(200).json({
-      status: 'success',
-      data: { unit: updated[0] },
-    });
+    return successResponse(res, 'Unit updated successfully', { unit: updated[0] });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
