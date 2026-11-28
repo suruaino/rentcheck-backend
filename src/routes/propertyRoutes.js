@@ -9,6 +9,7 @@ import {
   updateProperty,
   createUnit,
   getUnitsByProperty,
+  getUnitById,
   updateUnit,
 } from '../controllers/propertyController.js';
 
@@ -27,7 +28,8 @@ router.put('/:propertyId', checkRole('landlord'), checkPropertyAccess, updatePro
 router.post('/:propertyId/units', checkRole('landlord'), checkPropertyAccess, createUnit);
 router.get('/:propertyId/units', checkPropertyAccess, getUnitsByProperty);
 
-// Direct unit update
+// Direct unit lookup & update
+router.get('/units/:unitId', getUnitById);
 router.patch('/units/:unitId', checkRole('landlord'), updateUnit);
 router.put('/units/:unitId', checkRole('landlord'), updateUnit);
 

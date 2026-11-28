@@ -1,5 +1,6 @@
 import pool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
+import { successResponse } from '../utils/response.js';
 
 function getUserId(req) {
   return req.user?.id ?? req.user?.userId;
@@ -42,7 +43,7 @@ export async function getAllCaretakers(req, res, next) {
        FROM property_caretakers pc
        INNER JOIN properties p ON p.id = pc.property_id
        INNER JOIN users u ON u.id = pc.caretaker_id
-       WHERE p.owner_id = ?
+       WHERE p.landlord_id = ?
        ORDER BY u.first_name ASC, u.last_name ASC, pc.created_at DESC`,
       [userId]
     );
@@ -95,16 +96,18 @@ export async function getAllCaretakers(req, res, next) {
 
     const caretakers = Array.from(groupedMap.values());
 
-    res.status(200).json({
-      status: 'success',
-      results: caretakers.length,
-      data: {
+    return successResponse(
+      res,
+      'Caretakers retrieved successfully',
+      {
         caretakers,
         assignments: rows,
       },
-    });
+      200,
+      { count: caretakers.length }
+    );
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
@@ -123,7 +126,8 @@ export async function updateCaretakerAccess(req, res, next) {
     const [caretakerUsers] = await connection.execute(
       `SELECT id, first_name, last_name, email, phone, role
        FROM users
-       WHERE id = ? AND role = 'caretaker'`,
+       WHERE id = ? AND role = 'caretaker'
+       LIMIT 1`,
       [targetCaretakerId]
     );
 
@@ -135,7 +139,7 @@ export async function updateCaretakerAccess(req, res, next) {
       `SELECT pc.*
        FROM property_caretakers pc
        INNER JOIN properties p ON p.id = pc.property_id
-       WHERE pc.caretaker_id = ? AND p.owner_id = ?`,
+       WHERE pc.caretaker_id = ? AND p.landlord_id = ?`,
       [targetCaretakerId, userId]
     );
 
@@ -184,7 +188,7 @@ export async function updateCaretakerAccess(req, res, next) {
       if (normalizedIds.length > 0) {
         const placeholders = normalizedIds.map(() => '?').join(', ');
         const [ownedProps] = await connection.execute(
-          `SELECT id FROM properties WHERE id IN (${placeholders}) AND owner_id = ?`,
+          `SELECT id FROM properties WHERE id IN (${placeholders}) AND landlord_id = ?`,
           [...normalizedIds, userId]
         );
 
@@ -197,7 +201,7 @@ export async function updateCaretakerAccess(req, res, next) {
       }
 
       const [allOwnedProps] = await connection.execute(
-        'SELECT id FROM properties WHERE owner_id = ?',
+        'SELECT id FROM properties WHERE landlord_id = ?',
         [userId]
       );
       const ownedPropIds = allOwnedProps.map((p) => Number(p.id));
@@ -214,15 +218,17 @@ export async function updateCaretakerAccess(req, res, next) {
       for (const targetPropId of normalizedIds) {
         await connection.execute(
           `INSERT INTO property_caretakers
-            (property_id, caretaker_id, status, can_manage_maintenance, can_record_cash_payments)
-           VALUES (?, ?, ?, ?, ?)
+            (property_id, caretaker_id, assigned_by, status, can_manage_maintenance, can_record_cash_payments)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON DUPLICATE KEY UPDATE
+             assigned_by = VALUES(assigned_by),
              status = VALUES(status),
              can_manage_maintenance = VALUES(can_manage_maintenance),
              can_record_cash_payments = VALUES(can_record_cash_payments)`,
           [
             targetPropId,
             targetCaretakerId,
+            userId,
             nextStatus,
             nextManageMaint,
             nextRecordCash,
@@ -236,7 +242,7 @@ export async function updateCaretakerAccess(req, res, next) {
          SET pc.status = ?,
              pc.can_manage_maintenance = ?,
              pc.can_record_cash_payments = ?
-         WHERE pc.caretaker_id = ? AND p.owner_id = ?`,
+         WHERE pc.caretaker_id = ? AND p.landlord_id = ?`,
         [nextStatus, nextManageMaint, nextRecordCash, targetCaretakerId, userId]
       );
     } else {
@@ -249,25 +255,22 @@ export async function updateCaretakerAccess(req, res, next) {
       `SELECT pc.*, p.name AS property_name
        FROM property_caretakers pc
        INNER JOIN properties p ON p.id = pc.property_id
-       WHERE pc.caretaker_id = ? AND p.owner_id = ?
+       WHERE pc.caretaker_id = ? AND p.landlord_id = ?
        ORDER BY pc.property_id ASC`,
       [targetCaretakerId, userId]
     );
 
-    res.status(200).json({
-      status: 'success',
-      data: {
-        caretakerId: targetCaretakerId,
-        status: nextStatus,
-        canManageMaintenance: Boolean(nextManageMaint),
-        canRecordCashPayments: Boolean(nextRecordCash),
-        assignedPropertyIds: updatedRows.map((r) => Number(r.property_id)),
-        assignments: updatedRows,
-      },
+    return successResponse(res, 'Caretaker access updated successfully', {
+      caretakerId: targetCaretakerId,
+      status: nextStatus,
+      canManageMaintenance: Boolean(nextManageMaint),
+      canRecordCashPayments: Boolean(nextRecordCash),
+      assignedPropertyIds: updatedRows.map((r) => Number(r.property_id)),
+      assignments: updatedRows,
     });
   } catch (error) {
     await connection.rollback();
-    next(error);
+    return next(error);
   } finally {
     connection.release();
   }
@@ -296,13 +299,15 @@ export async function getPropertyCaretakers(req, res, next) {
       [propertyId]
     );
 
-    res.status(200).json({
-      status: 'success',
-      results: rows.length,
-      data: { caretakers: rows },
-    });
+    return successResponse(
+      res,
+      'Property caretakers retrieved successfully',
+      { caretakers: rows },
+      200,
+      { count: rows.length }
+    );
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
@@ -314,7 +319,7 @@ export async function updateCaretakerPermissions(req, res, next) {
     const { propertyId, caretakerId } = req.params;
 
     const [props] = await connection.execute(
-      'SELECT id, owner_id FROM properties WHERE id = ?',
+      'SELECT id, landlord_id FROM properties WHERE id = ? LIMIT 1',
       [propertyId]
     );
 
@@ -322,15 +327,15 @@ export async function updateCaretakerPermissions(req, res, next) {
       throw new AppError('Property not found', 404);
     }
 
-    if (Number(props[0].owner_id) !== Number(userId)) {
+    if (Number(props[0].landlord_id) !== Number(userId)) {
       throw new AppError(
-        'Only the property owner can update caretaker access',
+        'Only the property landlord can update caretaker access',
         403
       );
     }
 
     const [existing] = await connection.execute(
-      'SELECT * FROM property_caretakers WHERE property_id = ? AND caretaker_id = ?',
+      'SELECT * FROM property_caretakers WHERE property_id = ? AND caretaker_id = ? LIMIT 1',
       [propertyId, caretakerId]
     );
 
@@ -386,7 +391,7 @@ export async function updateCaretakerPermissions(req, res, next) {
     if (normalizedIds && normalizedIds.length > 0) {
       const placeholders = normalizedIds.map(() => '?').join(', ');
       const [ownedProps] = await connection.execute(
-        `SELECT id FROM properties WHERE id IN (${placeholders}) AND owner_id = ?`,
+        `SELECT id FROM properties WHERE id IN (${placeholders}) AND landlord_id = ?`,
         [...normalizedIds, userId]
       );
 
@@ -400,15 +405,17 @@ export async function updateCaretakerPermissions(req, res, next) {
       for (const targetPropId of normalizedIds) {
         await connection.execute(
           `INSERT INTO property_caretakers
-            (property_id, caretaker_id, status, can_manage_maintenance, can_record_cash_payments)
-           VALUES (?, ?, ?, ?, ?)
+            (property_id, caretaker_id, assigned_by, status, can_manage_maintenance, can_record_cash_payments)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON DUPLICATE KEY UPDATE
+             assigned_by = VALUES(assigned_by),
              status = VALUES(status),
              can_manage_maintenance = VALUES(can_manage_maintenance),
              can_record_cash_payments = VALUES(can_record_cash_payments)`,
           [
             targetPropId,
             caretakerId,
+            userId,
             nextStatus,
             nextManageMaint,
             nextRecordCash,
@@ -420,17 +427,16 @@ export async function updateCaretakerPermissions(req, res, next) {
     await connection.commit();
 
     const [updated] = await pool.execute(
-      'SELECT * FROM property_caretakers WHERE property_id = ? AND caretaker_id = ?',
+      'SELECT * FROM property_caretakers WHERE property_id = ? AND caretaker_id = ? LIMIT 1',
       [propertyId, caretakerId]
     );
 
-    res.status(200).json({
-      status: 'success',
-      data: { caretaker: updated[0] },
+    return successResponse(res, 'Caretaker permissions updated successfully', {
+      caretaker: updated[0],
     });
   } catch (error) {
     await connection.rollback();
-    next(error);
+    return next(error);
   } finally {
     connection.release();
   }
@@ -456,13 +462,15 @@ export async function getPropertyTenancies(req, res, next) {
       [propertyId]
     );
 
-    res.status(200).json({
-      status: 'success',
-      results: rows.length,
-      data: { tenancies: rows },
-    });
+    return successResponse(
+      res,
+      'Property tenancies retrieved successfully',
+      { tenancies: rows },
+      200,
+      { count: rows.length }
+    );
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
@@ -484,13 +492,15 @@ export async function getMyTenancies(req, res, next) {
       [userId]
     );
 
-    res.status(200).json({
-      status: 'success',
-      results: rows.length,
-      data: { tenancies: rows },
-    });
+    return successResponse(
+      res,
+      'Tenancies retrieved successfully',
+      { tenancies: rows },
+      200,
+      { count: rows.length }
+    );
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
@@ -515,12 +525,12 @@ export async function endTenancy(req, res, next) {
     const tenancy = tenancyRows[0];
 
     const [propRows] = await connection.execute(
-      'SELECT id, owner_id FROM properties WHERE id = ?',
+      'SELECT id, landlord_id FROM properties WHERE id = ? LIMIT 1',
       [tenancy.property_id]
     );
 
-    if (propRows.length === 0 || Number(propRows[0].owner_id) !== Number(userId)) {
-      throw new AppError('Only the property owner can end this tenancy', 403);
+    if (propRows.length === 0 || Number(propRows[0].landlord_id) !== Number(userId)) {
+      throw new AppError('Only the property landlord can end this tenancy', 403);
     }
 
     if (tenancy.status === 'ended') {
@@ -542,7 +552,7 @@ export async function endTenancy(req, res, next) {
     );
 
     const [otherActiveTenancies] = await connection.execute(
-      "SELECT id FROM tenancies WHERE unit_id = ? AND status = 'active'",
+      "SELECT id FROM tenancies WHERE unit_id = ? AND status = 'active' LIMIT 1",
       [tenancy.unit_id]
     );
 
@@ -555,18 +565,16 @@ export async function endTenancy(req, res, next) {
 
     await connection.commit();
 
-    const [updated] = await pool.execute('SELECT * FROM tenancies WHERE id = ?', [
+    const [updated] = await pool.execute('SELECT * FROM tenancies WHERE id = ? LIMIT 1', [
       tenancyId,
     ]);
 
-    res.status(200).json({
-      status: 'success',
-      message: 'Tenancy ended successfully',
-      data: { tenancy: updated[0] },
+    return successResponse(res, 'Tenancy ended successfully', {
+      tenancy: updated[0],
     });
   } catch (error) {
     await connection.rollback();
-    next(error);
+    return next(error);
   } finally {
     connection.release();
   }

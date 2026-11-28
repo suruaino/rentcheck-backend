@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import pool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
+import { successResponse } from '../utils/response.js';
 
 function getUserId(req) {
   return req.user?.id ?? req.user?.userId;
@@ -61,7 +62,7 @@ export async function createInvitation(req, res, next) {
     }
 
     const [props] = await pool.execute(
-      'SELECT id, owner_id, rent_per_unit FROM properties WHERE id = ?',
+      'SELECT id, landlord_id, rent_per_unit FROM properties WHERE id = ? LIMIT 1',
       [resolvedPropertyId]
     );
 
@@ -69,15 +70,15 @@ export async function createInvitation(req, res, next) {
       throw new AppError('Property not found', 404);
     }
 
-    if (Number(props[0].owner_id) !== Number(userId)) {
-      throw new AppError('Only the property owner can send invitations', 403);
+    if (Number(props[0].landlord_id) !== Number(userId)) {
+      throw new AppError('Only the property landlord can send invitations', 403);
     }
 
     let unitRent = Number(props[0].rent_per_unit ?? 0);
 
     if (resolvedUnitId) {
       const [units] = await pool.execute(
-        'SELECT id, property_id, rent_amount, occupancy_status FROM units WHERE id = ?',
+        'SELECT id, property_id, rent_amount, occupancy_status FROM units WHERE id = ? LIMIT 1',
         [resolvedUnitId]
       );
 
@@ -132,7 +133,8 @@ export async function createInvitation(req, res, next) {
          AND expires_at > NOW()
          AND ((? IS NOT NULL AND LOWER(invitee_email) = ?)
            OR (? IS NOT NULL AND invitee_phone = ?))
-         AND (? IS NULL OR unit_id = ?)`,
+         AND (? IS NULL OR unit_id = ?)
+       LIMIT 1`,
       [
         resolvedPropertyId,
         resolvedRole,
@@ -192,23 +194,25 @@ export async function createInvitation(req, res, next) {
       ]
     );
 
-    const [created] = await pool.execute('SELECT * FROM invitations WHERE id = ?', [
+    const [created] = await pool.execute('SELECT * FROM invitations WHERE id = ? LIMIT 1', [
       result.insertId,
     ]);
 
     const invitation = created[0];
 
-    res.status(201).json({
-      status: 'success',
-      data: {
+    return successResponse(
+      res,
+      'Invitation created successfully',
+      {
         invitation: {
           ...invitation,
           invite_url: buildInviteUrl(invitation.role, invitation.token),
         },
       },
-    });
+      201
+    );
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
@@ -218,7 +222,7 @@ export async function getPropertyInvitations(req, res, next) {
     const { propertyId } = req.params;
 
     const [props] = await pool.execute(
-      'SELECT id, owner_id FROM properties WHERE id = ?',
+      'SELECT id, landlord_id FROM properties WHERE id = ? LIMIT 1',
       [propertyId]
     );
 
@@ -226,9 +230,9 @@ export async function getPropertyInvitations(req, res, next) {
       throw new AppError('Property not found', 404);
     }
 
-    if (Number(props[0].owner_id) !== Number(userId)) {
+    if (Number(props[0].landlord_id) !== Number(userId)) {
       throw new AppError(
-        'Only the property owner can view property invitations',
+        'Only the property landlord can view property invitations',
         403
       );
     }
@@ -247,13 +251,15 @@ export async function getPropertyInvitations(req, res, next) {
       invite_url: buildInviteUrl(row.role, row.token),
     }));
 
-    res.status(200).json({
-      status: 'success',
-      results: invitations.length,
-      data: { invitations },
-    });
+    return successResponse(
+      res,
+      'Property invitations retrieved successfully',
+      { invitations },
+      200,
+      { count: invitations.length }
+    );
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
@@ -262,7 +268,7 @@ export async function getMyInvitations(req, res, next) {
     const userId = getUserId(req);
 
     const [users] = await pool.execute(
-      'SELECT id, email, phone FROM users WHERE id = ?',
+      'SELECT id, email, phone FROM users WHERE id = ? LIMIT 1',
       [userId]
     );
 
@@ -274,11 +280,13 @@ export async function getMyInvitations(req, res, next) {
     const userPhone = users[0].phone?.trim() || null;
 
     if (!userEmail && !userPhone) {
-      return res.status(200).json({
-        status: 'success',
-        results: 0,
-        data: { invitations: [] },
-      });
+      return successResponse(
+        res,
+        'Invitations retrieved successfully',
+        { invitations: [] },
+        200,
+        { count: 0 }
+      );
     }
 
     const [rows] = await pool.execute(
@@ -299,13 +307,15 @@ export async function getMyInvitations(req, res, next) {
       invite_url: buildInviteUrl(row.role, row.token),
     }));
 
-    res.status(200).json({
-      status: 'success',
-      results: invitations.length,
-      data: { invitations },
-    });
+    return successResponse(
+      res,
+      'Invitations retrieved successfully',
+      { invitations },
+      200,
+      { count: invitations.length }
+    );
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }
 
@@ -347,7 +357,7 @@ export async function acceptInvitation(req, res, next) {
     }
 
     const [users] = await connection.execute(
-      'SELECT id, email, phone, role FROM users WHERE id = ?',
+      'SELECT id, email, phone, role FROM users WHERE id = ? LIMIT 1',
       [userId]
     );
 
@@ -375,7 +385,7 @@ export async function acceptInvitation(req, res, next) {
 
     if (invite.role === 'caretaker') {
       const [existingCaretaker] = await connection.execute(
-        'SELECT id FROM property_caretakers WHERE property_id = ? AND caretaker_id = ?',
+        'SELECT id FROM property_caretakers WHERE property_id = ? AND caretaker_id = ? LIMIT 1',
         [invite.property_id, userId]
       );
 
@@ -395,11 +405,12 @@ export async function acceptInvitation(req, res, next) {
       } else {
         await connection.execute(
           `INSERT INTO property_caretakers
-            (property_id, caretaker_id, status, can_manage_maintenance, can_record_cash_payments)
-           VALUES (?, ?, 'active', ?, ?)`,
+            (property_id, caretaker_id, assigned_by, status, can_manage_maintenance, can_record_cash_payments)
+           VALUES (?, ?, ?, 'active', ?, ?)`,
           [
             invite.property_id,
             userId,
+            invite.invited_by,
             invite.can_manage_maintenance,
             invite.can_record_cash_payments,
           ]
@@ -466,8 +477,14 @@ export async function acceptInvitation(req, res, next) {
         );
       }
 
+      await connection.execute(
+        `INSERT INTO tenant_profiles (user_id) VALUES (?)
+         ON DUPLICATE KEY UPDATE user_id = user_id`,
+        [userId]
+      );
+
       const [tenancyRows] = await connection.execute(
-        'SELECT * FROM tenancies WHERE id = ?',
+        'SELECT * FROM tenancies WHERE id = ? LIMIT 1',
         [tenancyResult.insertId]
       );
       createdTenancy = tenancyRows[0] || null;
@@ -481,21 +498,17 @@ export async function acceptInvitation(req, res, next) {
     await connection.commit();
 
     const [updatedInvite] = await pool.execute(
-      'SELECT * FROM invitations WHERE id = ?',
+      'SELECT * FROM invitations WHERE id = ? LIMIT 1',
       [invite.id]
     );
 
-    res.status(200).json({
-      status: 'success',
-      message: 'Invitation accepted successfully',
-      data: {
-        invitation: updatedInvite[0],
-        ...(createdTenancy ? { tenancy: createdTenancy } : {}),
-      },
+    return successResponse(res, 'Invitation accepted successfully', {
+      invitation: updatedInvite[0],
+      ...(createdTenancy ? { tenancy: createdTenancy } : {}),
     });
   } catch (error) {
     await connection.rollback();
-    next(error);
+    return next(error);
   } finally {
     connection.release();
   }
@@ -507,10 +520,11 @@ export async function revokeInvitation(req, res, next) {
     const { invitationId } = req.params;
 
     const [rows] = await pool.execute(
-      `SELECT i.*, p.owner_id
+      `SELECT i.*, p.landlord_id
        FROM invitations i
        INNER JOIN properties p ON p.id = i.property_id
-       WHERE i.id = ?`,
+       WHERE i.id = ?
+       LIMIT 1`,
       [invitationId]
     );
 
@@ -518,9 +532,9 @@ export async function revokeInvitation(req, res, next) {
       throw new AppError('Invitation not found', 404);
     }
 
-    if (Number(rows[0].owner_id) !== Number(userId)) {
+    if (Number(rows[0].landlord_id) !== Number(userId)) {
       throw new AppError(
-        'Only the property owner can revoke this invitation',
+        'Only the property landlord can revoke this invitation',
         403
       );
     }
@@ -538,15 +552,14 @@ export async function revokeInvitation(req, res, next) {
     );
 
     const [updated] = await pool.execute(
-      'SELECT * FROM invitations WHERE id = ?',
+      'SELECT * FROM invitations WHERE id = ? LIMIT 1',
       [invitationId]
     );
 
-    res.status(200).json({
-      status: 'success',
-      data: { invitation: updated[0] },
+    return successResponse(res, 'Invitation revoked successfully', {
+      invitation: updated[0],
     });
   } catch (error) {
-    next(error);
+    return next(error);
   }
 }

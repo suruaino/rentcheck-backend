@@ -9,6 +9,8 @@ import authRoutes from './routes/authRoutes.js';
 import propertyRoutes from './routes/propertyRoutes.js';
 import invitationRoutes from './routes/invitationRoutes.js';
 import managementRoutes from './routes/managementRoutes.js';
+import tenancyRoutes from './routes/tenancyRoutes.js';
+import paymentRoutes from './routes/paymentRoutes.js';
 
 const app = express();
 
@@ -37,6 +39,8 @@ app.get('/api/health', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/properties', propertyRoutes);
 app.use('/api/invitations', invitationRoutes);
+app.use('/api/tenancies', tenancyRoutes);
+app.use('/api', paymentRoutes);
 app.use('/api', managementRoutes);
 
 // 5. No route matched (must come after all routes)
