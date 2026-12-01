@@ -11,6 +11,12 @@ import invitationRoutes from './routes/invitationRoutes.js';
 import managementRoutes from './routes/managementRoutes.js';
 import tenancyRoutes from './routes/tenancyRoutes.js';
 import paymentRoutes from './routes/paymentRoutes.js';
+import maintenanceRoutes from './routes/maintenanceRoutes.js';
+import noticeRoutes from './routes/noticeRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
+import conversationRoutes from './routes/conversationRoutes.js';
+import reminderRoutes from './routes/reminderRoutes.js';
+import { initScheduler } from './jobs/scheduler.js';
 
 const app = express();
 
@@ -21,7 +27,7 @@ app.use(helmet());
 app.use(
   cors({
     origin: process.env.CLIENT_URL || 'http://localhost:3000',
-  })
+  }),
 );
 
 // 1. Read JSON bodies into req.body (this has to come before the routes)
@@ -42,6 +48,19 @@ app.use('/api/invitations', invitationRoutes);
 app.use('/api/tenancies', tenancyRoutes);
 app.use('/api', paymentRoutes);
 app.use('/api', managementRoutes);
+
+// Stage 5: flat feature routes (mounted after the /api catch-alls above
+// so none of them can shadow these paths).
+app.use('/api/maintenance', maintenanceRoutes);
+app.use('/api/notices', noticeRoutes);
+app.use('/api/notifications', notificationRoutes);
+app.use('/api/conversations', conversationRoutes);
+app.use('/api/reminders', reminderRoutes);
+
+// Stage 5: daily reminder/overdue/renewal jobs (idempotent; honours
+// CRON_ENABLED=false). Tasks are unref'd, so importing app.js in a
+// script or test never pins the event loop.
+initScheduler();
 
 // 5. No route matched (must come after all routes)
 app.use(notFound);
