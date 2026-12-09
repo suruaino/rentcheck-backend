@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 
+import { corsOrigins } from './utils/corsOrigins.js';
 import { logger } from './middleware/logger.js';
 import { notFound } from './middleware/notFound.js';
 import { errorHandler } from './middleware/errorHandler.js';
@@ -23,10 +24,11 @@ const app = express();
 // Add security-related HTTP headers
 app.use(helmet());
 
-// Allow requests from the frontend
+// Allow requests from the configured frontends (CLIENT_URLS list,
+// falling back to the single CLIENT_URL var).
 app.use(
   cors({
-    origin: process.env.CLIENT_URL || 'http://localhost:3000',
+    origin: corsOrigins(),
   }),
 );
 

@@ -2,6 +2,8 @@
 // Used by the notice resend endpoint and the scheduled reminder jobs.
 // Ticket lifecycle events are in-app only (no email), by design.
 
+import { corsOrigins } from '../utils/corsOrigins.js';
+
 function shell(title, heading, lines, footer) {
   const body = lines
     .map(
@@ -24,7 +26,7 @@ function shell(title, heading, lines, footer) {
   </div>`.trim();
 }
 
-const appUrl = () => process.env.CLIENT_URL || 'http://localhost:3000';
+const appUrl = () => process.env.CLIENT_URL || corsOrigins()[0];
 
 export function noticePublishedEmail({ noticeId, title, message, requiresAcknowledgement }) {
   const subject = `[RENTCHECK] New notice: ${title}`;
