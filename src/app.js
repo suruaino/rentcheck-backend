@@ -43,7 +43,7 @@ const corsOptions = {
 
 // Allow requests from approved frontends and explicitly handle OPTIONS preflight
 app.use(cors(corsOptions));
-app.options('*', cors(corsOptions));
+app.options('/(.*)', cors(corsOptions));
 
 // 1. Read JSON bodies into req.body (this has to come before the routes)
 app.use(express.json());
