@@ -2,7 +2,6 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 
-import { corsOrigins } from './utils/corsOrigins.js';
 import { logger } from './middleware/logger.js';
 import { notFound } from './middleware/notFound.js';
 import { errorHandler } from './middleware/errorHandler.js';
@@ -24,13 +23,27 @@ const app = express();
 // Add security-related HTTP headers
 app.use(helmet());
 
-// Allow requests from the configured frontends (CLIENT_URLS list,
-// falling back to the single CLIENT_URL var).
-app.use(
-  cors({
-    origin: corsOrigins(),
-  }),
-);
+const allowedOrigins = [
+  'http://localhost:8081',
+  'https://rentcheck-mayowa-demo.surge.sh',
+  'https://rent-check-phi.vercel.app',
+];
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error('Not allowed by CORS'));
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+};
+
+// Allow requests from approved frontends and explicitly handle OPTIONS preflight
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 // 1. Read JSON bodies into req.body (this has to come before the routes)
 app.use(express.json());
