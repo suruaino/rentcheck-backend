@@ -42,6 +42,25 @@ export function noticePublishedEmail({ noticeId, title, message, requiresAcknowl
   };
 }
 
+export function invitationEmail({ role, propertyName, inviteUrl }) {
+  const roleLabel = role === 'caretaker' ? 'caretaker' : 'tenant';
+  const subject = `[RENTCHECK] Invitation to join ${propertyName}`;
+  const safePropertyName = String(propertyName).replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[char]);
+  const safeInviteUrl = String(inviteUrl).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+
+  return {
+    subject,
+    html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#334155"><h2>RENTCHECK invitation</h2><p>You have been invited to join <strong>${safePropertyName}</strong> as a ${roleLabel}.</p><p><a href="${safeInviteUrl}">Accept invitation</a></p><p>If the button does not work, copy this link into your browser:</p><p>${safeInviteUrl}</p><p>This invitation link expires, and can only be used once.</p></div>`,
+    text: `You have been invited to join ${propertyName} as a ${roleLabel}. Accept the invitation: ${inviteUrl}\n\nThis invitation link expires and can only be used once.`,
+  };
+}
+
 export function rentReminderEmail({
   tenancyId,
   propertyName,

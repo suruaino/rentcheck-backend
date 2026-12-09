@@ -2,6 +2,8 @@ import crypto from 'crypto';
 import pool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
 import { successResponse } from '../utils/response.js';
+import { sendEmail } from '../services/emailService.js';
+import { invitationEmail } from '../services/emailTemplates.js';
 
 function getUserId(req) {
   return req.user?.id ?? req.user?.userId;
@@ -10,8 +12,9 @@ function getUserId(req) {
 function buildInviteUrl(role, token) {
   const baseUrl = (
     process.env.FRONTEND_URL ||
+    process.env.CLIENT_URL ||
     process.env.APP_URL ||
-    'https://rentcheck.app'
+    'https://rent-check-phi.vercel.app'
   ).replace(/\/+$/, '');
   const pathRole = role === 'caretaker' ? 'caretaker' : 'tenant';
   return `${baseUrl}/invite/${pathRole}/${token}`;
@@ -57,12 +60,12 @@ export async function createInvitation(req, res, next) {
       throw new AppError('role must be either tenant or caretaker', 400);
     }
 
-    if (!resolvedEmail && !resolvedPhone) {
-      throw new AppError('Provide at least invitee_email or invitee_phone', 400);
+    if (!resolvedEmail) {
+      throw new AppError('invitee_email is required for email invitations', 400);
     }
 
     const [props] = await pool.execute(
-      'SELECT id, landlord_id, rent_per_unit FROM properties WHERE id = ? LIMIT 1',
+      'SELECT id, landlord_id, rent_per_unit, name FROM properties WHERE id = ? LIMIT 1',
       [resolvedPropertyId]
     );
 
@@ -199,6 +202,15 @@ export async function createInvitation(req, res, next) {
     ]);
 
     const invitation = created[0];
+    const inviteUrl = buildInviteUrl(invitation.role, invitation.token);
+    const emailDelivery = await sendEmail({
+      to: resolvedEmail,
+      ...invitationEmail({
+        role: resolvedRole,
+        propertyName: props[0].name,
+        inviteUrl,
+      }),
+    });
 
     return successResponse(
       res,
@@ -206,7 +218,8 @@ export async function createInvitation(req, res, next) {
       {
         invitation: {
           ...invitation,
-          invite_url: buildInviteUrl(invitation.role, invitation.token),
+          invite_url: inviteUrl,
+          delivery: { email: emailDelivery },
         },
       },
       201
