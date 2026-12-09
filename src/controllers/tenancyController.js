@@ -498,6 +498,44 @@ export async function getInvitationByCode(req, res, next) {
   }
 }
 
+export async function getTenantInvitations(req, res, next) {
+  try {
+    const userId = getUserId(req);
+    const status = String(req.query.status || '').trim().toLowerCase();
+    const allowedStatuses = new Set(['pending', 'accepted', 'expired', 'revoked']);
+
+    if (status && !allowedStatuses.has(status)) {
+      throw new AppError(
+        'status must be pending, accepted, expired, or revoked',
+        400
+      );
+    }
+
+    const statusFilter = status ? 'AND ti.status = ?' : '';
+    const params = status ? [userId, status] : [userId];
+    const [invitations] = await pool.execute(
+      `SELECT ti.*, p.name AS property_name, p.address AS property_address,
+              u.unit_number
+       FROM tenant_invitations ti
+       INNER JOIN properties p ON p.id = ti.property_id
+       INNER JOIN units u ON u.id = ti.unit_id
+       WHERE ti.invited_by = ? ${statusFilter}
+       ORDER BY ti.created_at DESC`,
+      params
+    );
+
+    return successResponse(
+      res,
+      'Tenant invitations retrieved successfully',
+      { invitations },
+      200,
+      { count: invitations.length }
+    );
+  } catch (error) {
+    return next(error);
+  }
+}
+
 export async function acceptInvitationByCode(req, res, next) {
   const connection = await pool.getConnection();
 
