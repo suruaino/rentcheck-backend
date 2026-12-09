@@ -19,6 +19,7 @@ import { AppError } from '../utils/AppError.js';
 import { successResponse } from '../utils/response.js';
 import { canTransition, TICKET_STATUSES } from '../utils/ticketStatus.js';
 import { parseJsonColumn } from '../utils/parseJson.js';
+import { pagination } from '../utils/pagination.js';
 import {
   notifyUser,
   notifyUsers,
@@ -387,9 +388,7 @@ export async function listTickets(req, res, next) {
       conditions.push("t.status = 'in_progress' AND t.expected_resolution_date IS NOT NULL");
     }
 
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
-    const offset = Math.max(Number(req.query.offset) || 0, 0);
-    params.push(limit, offset);
+    const page = pagination(req.query);
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
@@ -401,7 +400,7 @@ export async function listTickets(req, res, next) {
        ${where}
        ORDER BY FIELD(t.status, 'open', 'acknowledged', 'in_progress', 'reopened', 'resolved'),
                 t.created_at DESC
-       LIMIT ? OFFSET ?`,
+       ${page.sql}`,
       params,
     );
 

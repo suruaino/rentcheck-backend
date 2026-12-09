@@ -15,6 +15,7 @@ import { successResponse } from '../utils/response.js';
 import { parseJsonColumn } from '../utils/parseJson.js';
 import { notifyUser, sendEmailToUser } from '../services/notificationService.js';
 import { noticePublishedEmail } from '../services/emailTemplates.js';
+import { pagination } from '../utils/pagination.js';
 
 const CATEGORIES = ['general', 'maintenance', 'rent', 'safety', 'event', 'other'];
 const TARGET_TYPES = ['all_tenants', 'specific_tenants', 'specific_units'];
@@ -293,9 +294,7 @@ export async function listNotices(req, res, next) {
       params.push(category);
     }
 
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
-    const offset = Math.max(Number(req.query.offset) || 0, 0);
-    params.push(limit, offset);
+    const page = pagination(req.query);
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
@@ -309,7 +308,7 @@ export async function listNotices(req, res, next) {
        INNER JOIN properties p ON p.id = n.property_id
        ${where}
        ORDER BY n.created_at DESC
-       LIMIT ? OFFSET ?`,
+       ${page.sql}`,
       [userId, ...params],
     );
 

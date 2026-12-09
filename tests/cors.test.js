@@ -1,13 +1,12 @@
-// CORS allowlist: boots the real app with CLIENT_URLS set and checks
-// the Access-Control-Allow-Origin header for allowed/unknown origins.
-// Also unit-tests the origin parsing (list, fallback, normalisation).
+// CORS allowlist: boots the real app and checks the Access-Control-Allow-Origin
+// header for the deployed frontend/mobile origins and an unknown origin.
+// Also unit-tests the origin parsing helper used by configurable deployments.
 // No database: CORS runs before any route or auth.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 // Must be set before app.js is imported (dynamic import in before()).
 process.env.CRON_ENABLED = 'false';
-process.env.CLIENT_URLS = 'https://rentcheck.vercel.app, http://localhost:3000/';
 
 let server;
 let base;
@@ -34,15 +33,18 @@ async function preflight(origin) {
   });
 }
 
-test('origin listed in CLIENT_URLS is allowed', async () => {
-  const res = await preflight('https://rentcheck.vercel.app');
+test('deployed Vercel frontend origin is allowed', async () => {
+  const res = await preflight('https://rent-check-phi.vercel.app');
   assert.equal(res.status, 204);
-  assert.equal(res.headers.get('access-control-allow-origin'), 'https://rentcheck.vercel.app');
+  assert.equal(res.headers.get('access-control-allow-origin'), 'https://rent-check-phi.vercel.app');
 });
 
-test('second origin in the list is allowed too (trailing slash ignored)', async () => {
-  const res = await preflight('http://localhost:3000');
-  assert.equal(res.headers.get('access-control-allow-origin'), 'http://localhost:3000');
+test('deployed Surge mobile origin is allowed', async () => {
+  const res = await preflight('https://rentcheck-mayowa-demo.surge.sh');
+  assert.equal(
+    res.headers.get('access-control-allow-origin'),
+    'https://rentcheck-mayowa-demo.surge.sh',
+  );
 });
 
 test('unknown origin gets no CORS allowance', async () => {
@@ -52,10 +54,10 @@ test('unknown origin gets no CORS allowance', async () => {
 
 test('simple (non-preflight) request from allowed origin gets the header', async () => {
   const res = await fetch(base + '/api/health', {
-    headers: { Origin: 'https://rentcheck.vercel.app' },
+    headers: { Origin: 'https://rent-check-phi.vercel.app' },
   });
   assert.equal(res.status, 200);
-  assert.equal(res.headers.get('access-control-allow-origin'), 'https://rentcheck.vercel.app');
+  assert.equal(res.headers.get('access-control-allow-origin'), 'https://rent-check-phi.vercel.app');
 });
 
 // --- unit tests for the parser -------------------------------------

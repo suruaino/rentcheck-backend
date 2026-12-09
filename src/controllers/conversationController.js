@@ -12,6 +12,7 @@ import pool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
 import { successResponse } from '../utils/response.js';
 import { notifyUser } from '../services/notificationService.js';
+import { pagination } from '../utils/pagination.js';
 
 const MAX_MESSAGE_LENGTH = 2000;
 
@@ -226,7 +227,7 @@ export async function createConversation(req, res, next) {
 export async function listMessages(req, res, next) {
   try {
     const conversationId = Number(req.conversation.id);
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+    const page = pagination(req.query, { includeOffset: false });
     const beforeRaw = req.query.before;
     const before = beforeRaw !== undefined && beforeRaw !== '' ? Number(beforeRaw) : null;
     if (before !== null && (!Number.isInteger(before) || before <= 0)) {
@@ -239,20 +240,19 @@ export async function listMessages(req, res, next) {
       conditions.push('id < ?');
       params.push(before);
     }
-    params.push(limit);
 
     const [rows] = await pool.execute(
       `SELECT id, conversation_id, sender_id, body, read_at, created_at
        FROM messages
        WHERE ${conditions.join(' AND ')}
        ORDER BY id DESC
-       LIMIT ?`,
+       ${page.sql}`,
       params,
     );
 
     // Returned newest-first; flip so the client gets chronological order.
     return successResponse(res, 'Messages retrieved', rows.reverse().map(mapMessageRow), 200, {
-      limit,
+      limit: page.limit,
       before,
     });
   } catch (err) {

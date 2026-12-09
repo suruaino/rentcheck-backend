@@ -3,6 +3,7 @@
 import pool from '../config/db.js';
 import { AppError } from '../utils/AppError.js';
 import { successResponse } from '../utils/response.js';
+import { pagination } from '../utils/pagination.js';
 
 function getUserId(req) {
   return req.user?.id ?? req.user?.userId;
@@ -20,8 +21,7 @@ async function unreadCount(userId) {
 export async function listNotifications(req, res, next) {
   try {
     const userId = getUserId(req);
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
-    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const page = pagination(req.query);
     const unreadOnly = req.query.unread === 'true' || req.query.unread === '1';
 
     const conditions = ['user_id = ?'];
@@ -29,7 +29,6 @@ export async function listNotifications(req, res, next) {
     if (unreadOnly) {
       conditions.push('read_at IS NULL');
     }
-    params.push(limit, offset);
 
     const [rows] = await pool.execute(
       `SELECT id, type, title, body, reference_type, reference_id,
@@ -37,7 +36,7 @@ export async function listNotifications(req, res, next) {
        FROM notifications
        WHERE ${conditions.join(' AND ')}
        ORDER BY created_at DESC, id DESC
-       LIMIT ? OFFSET ?`,
+       ${page.sql}`,
       params,
     );
 
@@ -67,8 +66,8 @@ export async function listNotifications(req, res, next) {
       {
         total: Number(totalRows[0].n),
         unread: await unreadCount(userId),
-        limit,
-        offset,
+        limit: page.limit,
+        offset: page.offset,
       },
     );
   } catch (err) {
