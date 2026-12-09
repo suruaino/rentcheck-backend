@@ -203,6 +203,18 @@ export async function createInvitation(req, res, next) {
 
     const invitation = created[0];
     const inviteUrl = buildInviteUrl(invitation.role, invitation.token);
+
+    // Invitation tokens grant access to the invite flow. Allow local debugging
+    // when explicitly enabled, but never write them to production logs.
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      process.env.LOG_INVITATION_TOKENS === 'true'
+    ) {
+      console.info(
+        `[invitation-debug] ${invitation.role} token: ${invitation.token}`
+      );
+    }
+
     const emailDelivery = await sendEmail({
       to: resolvedEmail,
       ...invitationEmail({
